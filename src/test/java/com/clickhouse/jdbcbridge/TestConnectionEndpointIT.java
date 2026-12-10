@@ -148,7 +148,8 @@ public class TestConnectionEndpointIT extends AbstractBridgeIT {
         try {
             return attemptPostTest(entity);
         } catch (Exception first) {
-            log.warn("First /test call failed ({}); retrying once", first.toString());
+            log.warn("First /test call failed ({}); retrying once. Thread dump:\n{}",
+                    first.toString(), threadDump());
             Thread.sleep(1000);
             return attemptPostTest(entity);
         }

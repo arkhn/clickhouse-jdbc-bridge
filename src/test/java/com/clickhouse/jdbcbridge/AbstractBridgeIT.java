@@ -481,6 +481,24 @@ public abstract class AbstractBridgeIT {
     private interface ITAction<T> { T call() throws Exception; }
 
     /**
+     * Stack traces of every live thread. The bridge runs in this JVM, so when a
+     * request hangs on CI this shows which Vert.x worker / Hikari thread is
+     * stuck and on what (the "cold call" timeouts are otherwise opaque).
+     */
+    protected static String threadDump() {
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
+            Thread t = e.getKey();
+            sb.append('"').append(t.getName()).append("\" ").append(t.getState()).append('\n');
+            StackTraceElement[] frames = e.getValue();
+            for (int i = 0; i < Math.min(frames.length, 40); i++) {
+                sb.append("    at ").append(frames[i]).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
      * Run {@code action}, retrying once if it throws OR returns null/empty body.
      * Captures the cold-first-call streaming flake seen on MsSqlIT/MySqlIT/PostgresIT/MariaDbIT
      * (CI runs 26066103571, 26066184225, 26082649080, 26084503000).
@@ -491,8 +509,8 @@ public abstract class AbstractBridgeIT {
         try {
             result = action.call();
         } catch (Exception first) {
-            log.warn("[{}] First {} call failed ({}); retrying once",
-                    getDatasourceName(), label, first.toString());
+            log.warn("[{}] First {} call failed ({}); retrying once. Thread dump:\n{}",
+                    getDatasourceName(), label, first.toString(), threadDump());
             Thread.sleep(1000);
             result = action.call();
         }
