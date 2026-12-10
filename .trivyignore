@@ -1,0 +1,5 @@
+# False positive: Trivy reads mssql-jdbc's Implementation-Version as "12.10.2"
+# and, under Maven ordering, ranks it below the fixed "12.10.2.jre11". The image
+# ships mssql-jdbc-12.10.2.jre11.jar, which IS the fixed release (grype agrees).
+# Expires so it gets re-checked; drop it when the driver moves past 12.10.2.
+CVE-2025-59250 exp:2027-06-30

@@ -31,9 +31,11 @@ import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.Map.Entry;
@@ -428,8 +430,25 @@ public class JdbcDataSource extends NamedDataSource {
     }
 
     protected Driver findDriver(String url) {
-        ServiceLoader<Driver> loader = ServiceLoader.load(Driver.class, this.getDriverClassLoader());
-        for (Driver d : loader) {
+        return findDriver(this.getDriverClassLoader(), url, this.getId());
+    }
+
+    static Driver findDriver(ClassLoader classLoader, String url, String id) {
+        Iterator<Driver> it = ServiceLoader.load(Driver.class, classLoader).iterator();
+        while (true) {
+            Driver d;
+            try {
+                if (!it.hasNext()) {
+                    break;
+                }
+                d = it.next();
+            } catch (ServiceConfigurationError e) {
+                // One unloadable driver jar (e.g. a missing transitive dependency)
+                // must not take down every other datasource: ServiceLoader resumes
+                // with the next provider after an error.
+                log.warn("Skipping JDBC driver that could not be loaded: {}", e.getMessage());
+                continue;
+            }
             try {
                 if (d.acceptsURL(url)) {
                     return d;
@@ -439,7 +458,7 @@ public class JdbcDataSource extends NamedDataSource {
             }
         }
 
-        throw new IllegalStateException("Not able to find suitable driver for datasource: " + this.getId());
+        throw new IllegalStateException("Not able to find suitable driver for datasource: " + id);
     }
 
     protected JdbcDataSource(String id, Repository<NamedDataSource> resolver, JsonObject config) {
