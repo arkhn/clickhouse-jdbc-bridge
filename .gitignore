@@ -10,3 +10,6 @@ target/
 test.sh
 test-dir/
 .DS_Store
+
+# Proprietary Progress OpenEdge JDBC driver: never commit (see Dockerfile.openedge)
+openedge.jar

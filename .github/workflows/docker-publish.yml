@@ -126,3 +126,80 @@ jobs:
           cache-to: type=gha,mode=max
           sbom: true
           provenance: mode=max
+
+  # OpenEdge variant: the release's `full` image + the proprietary Progress
+  # DataDirect OpenEdge driver. The jar is never committed (this repo is public):
+  # it is copied out of a previously published -openedge image, pinned by digest
+  # in OPENEDGE_JAR_SOURCE. If that image is ever deleted, push a new one by hand
+  # (see Dockerfile.openedge) and update the reference below.
+  build-openedge:
+    name: "Build and Push OpenEdge Image"
+    needs: build-full
+    runs-on: ubuntu-latest
+    env:
+      OPENEDGE_JAR_SOURCE: arkhn/clickhouse-jdbc-bridge:v1.3.1-full-openedge@sha256:d7e828c933522ae134d68b811ac49579951b29cb8820d8d2fa7e6439551bfd6f
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to DockerHub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_LOGIN }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Extract openedge.jar from the previous OpenEdge image
+        run: |
+          set -euo pipefail
+          id=$(docker create --platform linux/amd64 "$OPENEDGE_JAR_SOURCE")
+          docker cp "$id":/app/drivers/openedge.jar openedge.jar
+          docker rm "$id" >/dev/null
+          # Sanity check: it must still be the OpenEdge JDBC driver.
+          # (the jar's services file has CRLF line endings, hence the tr)
+          unzip -p openedge.jar META-INF/services/java.sql.Driver | tr -d '\r' | grep -qx 'com.ddtek.jdbc.openedge.OpenEdgeDriver'
+          ls -l openedge.jar
+
+      - name: Compute tags
+        id: tags
+        env:
+          VERSION: ${{ inputs.version }}
+          IS_PRERELEASE: ${{ inputs.is_prerelease }}
+          TAG_FULL: ${{ inputs.tag_full }}
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION#v}"
+          BASE="${VERSION%%-*}"
+          MAJOR="${BASE%%.*}"
+          TMP="${BASE#*.}"
+          MINOR="${TMP%%.*}"
+
+          # Same policy as the full image: version-pinned always, rolling tags
+          # for stable releases only.
+          TAGS="${REGISTRY_IMAGE}:v${VERSION}-full-openedge"
+          if [ "$IS_PRERELEASE" = "false" ]; then
+            TAGS="${TAGS},${REGISTRY_IMAGE}:v${MAJOR}.${MINOR}-full-openedge"
+            TAGS="${TAGS},${REGISTRY_IMAGE}:v${MAJOR}-full-openedge"
+            if [ "$TAG_FULL" = "true" ]; then
+              TAGS="${TAGS},${REGISTRY_IMAGE}:full-openedge"
+            fi
+          fi
+
+          echo "base=${REGISTRY_IMAGE}:v${VERSION}-full" >> "$GITHUB_OUTPUT"
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+          echo "Computed tags:"
+          echo "${TAGS}" | tr ',' '\n' | sed 's/^/  - /'
+
+      - name: Build and Push OpenEdge Image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile.openedge
+          build-args: BASE_IMAGE=${{ steps.tags.outputs.base }}
+          push: true
+          platforms: linux/amd64
+          tags: ${{ steps.tags.outputs.tags }}
+          sbom: true
+          provenance: mode=max
