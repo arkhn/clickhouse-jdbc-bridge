@@ -1,3 +1,9 @@
+## [1.3.2-rc.1](https://github.com/arkhn/clickhouse-jdbc-bridge/compare/v1.3.1...v1.3.2-rc.1) (2026-12-28)
+
+### Bug Fixes
+
+* **http:** fail at once when a read breaks after the first rows ([#28](https://github.com/arkhn/clickhouse-jdbc-bridge/issues/28)) ([7cc986f](https://github.com/arkhn/clickhouse-jdbc-bridge/commit/7cc986f18b854abc977cbb44463da6abaf985b4d))
+
 ## [1.3.1](https://github.com/arkhn/clickhouse-jdbc-bridge/compare/v1.3.0...v1.3.1) (2026-11-13)
 
 ### Bug Fixes
