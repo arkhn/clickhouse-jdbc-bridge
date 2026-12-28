@@ -106,6 +106,8 @@ public class JdbcBridgeVerticle extends AbstractVerticle implements ExtensionMan
     static final String IDENTIFIER_QUOTE_RESPONSE = NamedDataSource.DEFAULT_QUOTE_IDENTIFIER;
     static final String DEFAULT_ERROR_BODY = "Internal server error";
     static final int DEFAULT_ERROR_STATUS = 500;
+    private static final String RESUME_REFUSED_BODY = "The read was cut before the end of the result and cannot be resumed. "
+            + "The cause is in the log of the JDBC bridge.";
 
     private final List<Extension<?>> extensions;
 
@@ -272,7 +274,7 @@ public class JdbcBridgeVerticle extends AbstractVerticle implements ExtensionMan
         router.route("/metrics").handler(PrometheusScrapingHandler.create());
 
         router.route().handler(ResponseContentTypeHandler.create()).handler(BodyHandler.create())
-                .handler(this::responseHandlers).failureHandler(this::errorHandler);
+                .handler(this::responseHandlers).failureHandler(JdbcBridgeVerticle::errorHandler);
 
         // stateless endpoints
         router.get("/ping").handler(requestTimeoutHandler).handler(this::handlePing);
@@ -288,8 +290,10 @@ public class JdbcBridgeVerticle extends AbstractVerticle implements ExtensionMan
         router.post("/columns_info").produces(RESPONSE_CONTENT_TYPE).handler(queryTimeoutHandler)
                 .blockingHandler(withLogContext(JdbcBridgeVerticle::connectionStringParam, this::handleColumnsInfo),
                         SERIAL_MODE);
-        router.post("/").produces(RESPONSE_CONTENT_TYPE).handler(queryTimeoutHandler).blockingHandler(
-                withLogContext(JdbcBridgeVerticle::connectionStringParam, this::handleQuery), SERIAL_MODE);
+        router.post("/").produces(RESPONSE_CONTENT_TYPE).handler(queryTimeoutHandler)
+                .handler(JdbcBridgeVerticle::rejectResumedRead)
+                .blockingHandler(withLogContext(JdbcBridgeVerticle::connectionStringParam, this::handleQuery),
+                        SERIAL_MODE);
         router.post("/write").produces(RESPONSE_CONTENT_TYPE).handler(queryTimeoutHandler)
                 .blockingHandler(withLogContext(JdbcBridgeVerticle::connectionStringParam, this::handleWrite),
                         SERIAL_MODE);
@@ -346,7 +350,26 @@ public class JdbcBridgeVerticle extends AbstractVerticle implements ExtensionMan
         ctx.next();
     }
 
-    private void errorHandler(RoutingContext ctx) {
+    /**
+     * Refuses to continue a read at a given offset.
+     *
+     * <p>When a read is cut, ClickHouse sends the query again with the offset it
+     * reached ({@code Range: bytes=N-}). A JDBC result cannot be resumed, and
+     * ClickHouse refuses a 200 here: running the query again only loads the source,
+     * up to {@code http_max_tries} times. ClickHouse does not retry on a 501.
+     */
+    static void rejectResumedRead(RoutingContext ctx) {
+        String range = ctx.request().getHeader("Range");
+        if (range == null || range.startsWith("bytes=0-")) {
+            ctx.next();
+            return;
+        }
+
+        log.warn("Refused to resume a read ({}): the previous response was cut", range);
+        ctx.response().setStatusCode(501).end(RESUME_REFUSED_BODY);
+    }
+
+    static void errorHandler(RoutingContext ctx) {
         Throwable failure = ctx.failure();
         int statusCode = ctx.statusCode();
 
@@ -356,8 +379,21 @@ public class JdbcBridgeVerticle extends AbstractVerticle implements ExtensionMan
             log.error("Failed to respond (status {}) with no exception", statusCode);
         }
 
+        HttpServerResponse response = ctx.response();
+        if (response.headWritten()) {
+            // The client already received a 200 and part of the rows: only a closed
+            // connection tells it that the result is incomplete. Left open, ClickHouse
+            // waits until its http_receive_timeout.
+            // A null failure is the queryTimeout handler: a stream that is still
+            // sending rows must not be cut.
+            if (failure != null) {
+                response.reset();
+            }
+            return;
+        }
+
         ErrorResponse resolved = resolveErrorResponse(failure, statusCode);
-        ctx.response().setStatusCode(resolved.status).end(resolved.body);
+        response.setStatusCode(resolved.status).end(resolved.body);
     }
 
     /**
