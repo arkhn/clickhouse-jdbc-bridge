@@ -1,3 +1,9 @@
+## [1.3.2-rc.2](https://github.com/arkhn/clickhouse-jdbc-bridge/compare/v1.3.2-rc.1...v1.3.2-rc.2) (2026-12-29)
+
+### Bug Fixes
+
+* **datetime64:** cover the whole instant range ClickHouse accepts ([#25](https://github.com/arkhn/clickhouse-jdbc-bridge/issues/25)) ([5be7162](https://github.com/arkhn/clickhouse-jdbc-bridge/commit/5be7162c3dae40d1f7337dfb3063572c896939c5))
+
 ## [1.3.2-rc.1](https://github.com/arkhn/clickhouse-jdbc-bridge/compare/v1.3.1...v1.3.2-rc.1) (2026-12-28)
 
 ### Bug Fixes
