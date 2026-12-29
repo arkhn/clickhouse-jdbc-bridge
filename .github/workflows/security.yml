@@ -1,0 +1,140 @@
+name: Security Scan
+
+# Weekly vulnerability scan of everything we ship:
+#   - the `full` Docker image (Ubuntu packages, JDK, shaded bridge jar and every
+#     vendored JDBC driver in /app/drivers), built from the current Dockerfile;
+#   - the latest *published* stable image, which is what is actually deployed
+#     (catches CVEs disclosed after release, even if master is already fixed);
+#   - the Maven dependency tree (pom.xml).
+#
+# Results are uploaded to GitHub code scanning (Security tab). The job fails on
+# any HIGH/CRITICAL vulnerability that has a fix available, so a red weekly run
+# means "there is an upgrade to make". Unfixed CVEs are reported but do not fail.
+#
+# Base images are pinned by digest in the Dockerfile; Dependabot
+# (.github/dependabot.yml) proposes digest/driver/action bumps.
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "Dockerfile"
+      - "pom.xml"
+      - ".github/workflows/security.yml"
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TRIVY_SEVERITY: HIGH,CRITICAL
+  PUBLISHED_IMAGE: arkhn/clickhouse-jdbc-bridge:full
+
+jobs:
+  image:
+    name: "Scan Docker image (${{ matrix.target }})"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The published image is only scanned on schedule/dispatch: on a PR it
+        # would keep failing until the fix is released, which is not the PR's fault.
+        target: ${{ fromJSON(github.event_name == 'pull_request' && '["built"]' || '["built","published"]') }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        if: matrix.target == 'built'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build full image
+        if: matrix.target == 'built'
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          load: true
+          tags: clickhouse-jdbc-bridge:scan
+          cache-from: type=gha
+          # `apt-get upgrade` in the Dockerfile must re-run weekly to pick up
+          # new Ubuntu fixes, so don't reuse cached layers on the schedule.
+          no-cache: ${{ github.event_name == 'schedule' }}
+
+      - name: Select image
+        id: img
+        run: |
+          if [ "${{ matrix.target }}" = "built" ]; then
+            echo "ref=clickhouse-jdbc-bridge:scan" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=${PUBLISHED_IMAGE}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Trivy scan (SARIF, all severities)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.img.outputs.ref }}
+          format: sarif
+          output: trivy-image-${{ matrix.target }}.sarif
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          scanners: vuln
+
+      - name: Upload SARIF to code scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-image-${{ matrix.target }}.sarif
+          category: trivy-image-${{ matrix.target }}
+
+      - name: Trivy gate (fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.img.outputs.ref }}
+          format: table
+          severity: ${{ env.TRIVY_SEVERITY }}
+          ignore-unfixed: true
+          scanners: vuln
+          exit-code: "1"
+          skip-setup-trivy: true
+
+  maven:
+    name: "Scan Maven dependencies"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Trivy filesystem scan (SARIF)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: pom.xml
+          format: sarif
+          output: trivy-maven.sarif
+          scanners: vuln
+
+      - name: Upload SARIF to code scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-maven.sarif
+          category: trivy-maven
+
+      - name: Trivy gate (fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: pom.xml
+          format: table
+          severity: ${{ env.TRIVY_SEVERITY }}
+          ignore-unfixed: true
+          scanners: vuln
+          exit-code: "1"
+          skip-setup-trivy: true

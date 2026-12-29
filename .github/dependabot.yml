@@ -1,0 +1,44 @@
+# Keeps pinned dependencies moving so the weekly security scan
+# (.github/workflows/security.yml) stays green.
+#
+# Note: JDBC drivers vendored in the Dockerfile via `wget` URLs are NOT tracked
+# by Dependabot; the security scan is what flags them.
+version: 2
+updates:
+  # Base images (eclipse-temurin, pinned by tag + digest in Dockerfile).
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "fix(docker)"
+    groups:
+      base-images:
+        patterns: ["*"]
+
+  - package-ecosystem: maven
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "fix(deps)"
+      prefix-development: "chore(deps)"
+    open-pull-requests-limit: 10
+    groups:
+      vertx:
+        patterns: ["io.vertx:*"]
+      testcontainers:
+        patterns: ["org.testcontainers:*"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions:
+        patterns: ["*"]
